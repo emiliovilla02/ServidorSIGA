@@ -33,6 +33,7 @@ function loadEnv() {
 loadEnv();
 
 const dbHost = process.env.DB_HOST || '127.0.0.1';
+const dbTimezone = process.env.DB_TIMEZONE || '-06:00';
 // Activa SSL automáticamente si DB_SSL=true o si el host es de TiDB Cloud (*.tidbcloud.com)
 const useSsl =
     String(process.env.DB_SSL || '').toLowerCase() === 'true' ||
@@ -44,6 +45,8 @@ const dbConfig = {
     user: process.env.DB_USER || 'root',
     password: process.env.DB_PASSWORD || '1234',
     database: process.env.DB_NAME || 'siga_db',
+    timezone: dbTimezone,
+    dateStrings: true,
     waitForConnections: true,
     connectionLimit: 10,
     queueLimit: 0,
@@ -58,6 +61,16 @@ const dbConfig = {
 };
 
 const pool = mysql.createPool(dbConfig);
+
+// Configurar automáticamente la zona horaria de sesión en TiDB Cloud / MySQL
+// para que CURRENT_DATE, CURRENT_TIME y CURRENT_TIMESTAMP usen hora local (-06:00)
+pool.pool.on('connection', (connection) => {
+    connection.query('SET time_zone = ?', [dbTimezone], (err) => {
+        if (err) {
+            console.warn(`[MySQL/TiDB] No se pudo aplicar time_zone="${dbTimezone}":`, err.message);
+        }
+    });
+});
 
 /**
  * Verifica la conexión inicial con MySQL / TiDB Cloud
