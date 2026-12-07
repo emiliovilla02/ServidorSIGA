@@ -52,9 +52,16 @@ app.get('/', (req, res) => {
                 arduino_recibe: '{ "tipo": "resultado_asistencia", "success": true/false, "led": "VERDE | ROJO" }',
                 react_recibe: '{ "tipo": "nueva_asistencia | cierre_asistencia", "alumno": { ... }, "asistencia": { ... } }'
             },
+            flujo_ia: {
+                android_o_web_consulta: '{ "tipo": "consulta_ia", "prompt": "¿Cuántas faltas tengo?", "chat_id": "987654321", "numero_control": "22070319" }',
+                ia_recibe: '{ "tipo": "consulta_ia", "prompt": "...", "numero_control": "22070319", "chat_id_telegram": "987654321" }',
+                ia_responde: '{ "tipo": "respuesta_ia", "numero_control": "22070319", "chat_id_telegram": "987654321", "respuesta": "..." }',
+                android_recibe: 'Recibe "respuesta_telegram" (para Telegram) y "respuesta_ia"',
+                react_recibe: '{ "tipo": "respuesta_ia", "numero_control": "...", "respuesta": "..." }'
+            },
             consultas_react: [
                 '{ "tipo": "obtener_alumnos" }',
-                '{ "tipo": "obtener_asistencias", "filtros": { "fecha": "YYYY-MM-DD", "grupo": "A" } }',
+                '{ "tipo": "obtener_asistencias", "filtros": { "fecha": "YYYY-MM-DD" } }',
                 '{ "tipo": "obtener_estado_modulos" }'
             ]
         },

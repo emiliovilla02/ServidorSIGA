@@ -47,6 +47,7 @@ function normalizeModuleName(raw) {
     const val = String(raw || '').toLowerCase().trim();
     if (['android', 'movil', 'mobile', 'app_android', 'telegram'].includes(val)) return 'android';
     if (['desktop', 'escritorio', 'pc', 'python', 'app_escritorio'].includes(val)) return 'desktop';
+    if (['ia', 'ai', 'llm', 'gemma', 'modelo_ia'].includes(val)) return 'ia';
     if (['arduino', 'esp32', 'esp32cam', 'camara', 'hardware'].includes(val)) return 'arduino';
     if (['web', 'react', 'frontend', 'dashboard', 'cliente_web'].includes(val)) return 'web';
     return 'desconocido';
@@ -116,7 +117,7 @@ function broadcastToModules(targetModules, payload, excludeWs = null) {
  * Devuelve un resumen de cuántos clientes de cada módulo están conectados
  */
 function getConnectedModulesStatus() {
-    const counts = { android: 0, desktop: 0, arduino: 0, web: 0, desconocido: 0 };
+    const counts = { android: 0, desktop: 0, ia: 0, arduino: 0, web: 0, desconocido: 0 };
     if (wss) {
         for (const client of wss.clients) {
             if (client.readyState === WebSocket.OPEN) {
@@ -994,7 +995,152 @@ async function handleIncomingWsMessage(ws, rawData, isBinary) {
             }
 
             // ----------------------------------------------------------------
-            // 5. CONSULTAS PARA EL CLIENTE WEB (REACT) Y OTROS MÓDULOS
+            // 5. FLUJO DE CONSULTAS AL MODELO DE IA LOCAL (Gemma-2b-it en Escritorio)
+            //    Android/Web --(consulta_ia)--> Servidor --(consulta_ia)--> Desktop/IA
+            //    Desktop/IA  --(respuesta_ia)-> Servidor --(respuesta_telegram / respuesta_ia)--> Android & Web
+            // ----------------------------------------------------------------
+            case 'consulta_ia':
+            case 'consultar_ia':
+            case 'preguntar_ia':
+            case 'ia': {
+                if (ws.modulo === 'desconocido') ws.modulo = 'android';
+
+                const prompt = String(
+                    datos.prompt ||
+                        datos.pregunta ||
+                        datos.mensaje ||
+                        datos.consulta ||
+                        message.prompt ||
+                        ''
+                ).trim();
+                const chatIdTelegram = String(
+                    datos.chat_id_telegram || datos.chat_id || chatId || ''
+                ).trim();
+                let numero_control = String(
+                    datos.numero_control || datos.no_control || message.numero_control || ''
+                ).trim();
+
+                if (!prompt) {
+                    if (chatIdTelegram) {
+                        responderATelegram(ws, chatIdTelegram, '⚠️ Escribe una pregunta o instrucción para consultar a la IA.');
+                    }
+                    return sendJson(ws, {
+                        tipo: 'error',
+                        success: false,
+                        msg: 'El campo "prompt" es obligatorio para consultar a la IA.'
+                    });
+                }
+
+                // Si no enviaron numero_control pero sí chat_id_telegram, intentamos identificarlo en la BD
+                if (!numero_control && chatIdTelegram) {
+                    const alumno = await sigaService.getStudentByTelegramChatId(chatIdTelegram);
+                    if (alumno) {
+                        numero_control = alumno.numero_control;
+                    } else if (esChatDeMaestro(chatIdTelegram)) {
+                        numero_control = 'MAESTRO';
+                    }
+                }
+
+                const payloadIA = {
+                    tipo: 'consulta_ia',
+                    prompt,
+                    numero_control,
+                    chat_id_telegram: chatIdTelegram,
+                    origen: ws.modulo
+                };
+
+                // Reenviar al módulo de IA (puede conectarse como "desktop" o como "ia")
+                const enviados = broadcastToModules(['ia', 'desktop'], payloadIA, ws);
+
+                if (enviados === 0) {
+                    if (chatIdTelegram) {
+                        responderATelegram(
+                            ws,
+                            chatIdTelegram,
+                            '⚠️ El módulo de IA local no está conectado en este momento. Intenta más tarde.'
+                        );
+                    }
+                    return sendJson(ws, {
+                        tipo: 'consulta_ia_ack',
+                        success: false,
+                        msg: 'No hay ningún módulo de IA/Escritorio conectado para procesar la consulta.'
+                    });
+                }
+
+                if (chatIdTelegram) {
+                    responderATelegram(
+                        ws,
+                        chatIdTelegram,
+                        '🤖 Consultando con la IA local (Gemma), espera unos segundos...'
+                    );
+                }
+
+                sendJson(ws, {
+                    tipo: 'consulta_ia_ack',
+                    success: true,
+                    msg: 'Consulta enviada al módulo de IA local.',
+                    numero_control,
+                    chat_id_telegram: chatIdTelegram
+                });
+
+                console.log(`[WS/IA] Consulta enviada a IA (control=${numero_control || 'N/A'}, chat_id=${chatIdTelegram || 'web'})`);
+                break;
+            }
+
+            case 'respuesta_ia': {
+                if (ws.modulo === 'desconocido') ws.modulo = 'desktop';
+
+                const respuesta = String(
+                    datos.respuesta || datos.texto || datos.mensaje || message.respuesta || ''
+                ).trim();
+                const numero_control = String(
+                    datos.numero_control || datos.no_control || message.numero_control || ''
+                ).trim();
+                const chatIdTelegram = String(
+                    datos.chat_id_telegram || datos.chat_id || chatId || ''
+                ).trim();
+
+                if (!respuesta) {
+                    return sendJson(ws, {
+                        tipo: 'error',
+                        success: false,
+                        msg: 'El campo "respuesta" es obligatorio en respuesta_ia.'
+                    });
+                }
+
+                // 1. Si proviene de Telegram, enviar la respuesta de texto a Android para que la mande al chat
+                if (chatIdTelegram) {
+                    responderATelegram(null, chatIdTelegram, `🤖 ${respuesta}`);
+                }
+
+                // 2. Emitir el evento estructurado "respuesta_ia" a Android y al Cliente Web (React)
+                broadcastToModules(
+                    ['android', 'web'],
+                    {
+                        tipo: 'respuesta_ia',
+                        success: true,
+                        numero_control,
+                        chat_id: chatIdTelegram,
+                        chat_id_telegram: chatIdTelegram,
+                        respuesta
+                    },
+                    ws
+                );
+
+                // 3. Confirmar recepción al cliente Python de IA
+                sendJson(ws, {
+                    tipo: 'respuesta_ia_ack',
+                    success: true,
+                    numero_control,
+                    chat_id_telegram: chatIdTelegram
+                });
+
+                console.log(`[WS/IA] Respuesta de IA reenviada a Android/Web (control=${numero_control || 'N/A'}, chat_id=${chatIdTelegram || 'web'})`);
+                break;
+            }
+
+            // ----------------------------------------------------------------
+            // 6. CONSULTAS PARA EL CLIENTE WEB (REACT) Y OTROS MÓDULOS
             // ----------------------------------------------------------------
             case 'obtener_alumnos': {
                 const alumnos = await sigaService.getAllStudents(datos.filtros || datos);
@@ -1056,6 +1202,8 @@ async function handleIncomingWsMessage(ws, rawData, isBinary) {
                         'captura_qr',
                         'solicitar_foto_qr',
                         'verificar_qr',
+                        'consulta_ia',
+                        'respuesta_ia',
                         'obtener_alumnos',
                         'obtener_asistencias',
                         'obtener_estado_modulos'
