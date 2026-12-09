@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS asistencias (
     fecha DATE NOT NULL COMMENT 'Fecha del pase de asistencia (YYYY-MM-DD)',
     hora TIME NOT NULL COMMENT 'Hora exacta del registro (HH:MM:SS)',
     fecha_hora DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Timestamp completo del registro',
-    estado ENUM('presente', 'retardo', 'falta', 'justificado') NOT NULL DEFAULT 'presente' COMMENT 'Estatus de la asistencia',
+    estado ENUM('presente', 'retardo', 'falta') NOT NULL DEFAULT 'presente' COMMENT 'Estatus de la asistencia',
     dispositivo_origen VARCHAR(30) NOT NULL DEFAULT 'arduino_qr' COMMENT 'Origen del registro (arduino_qr, escritorio, android)',
     observaciones VARCHAR(255) DEFAULT NULL COMMENT 'Notas opcionales del registro',
     CONSTRAINT fk_asistencia_alumno

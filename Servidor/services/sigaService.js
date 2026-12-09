@@ -194,7 +194,7 @@ async function getAttendanceSummaryByStudent() {
             a.id_alumno,
             a.numero_control,
             a.nombre_completo,
-            COALESCE(SUM(CASE WHEN asist.estado IN ('presente', 'retardo', 'justificado') THEN 1 ELSE 0 END), 0) AS total,
+            COALESCE(SUM(CASE WHEN asist.estado IN ('presente', 'retardo') THEN 1 ELSE 0 END), 0) AS total,
             COALESCE(SUM(CASE WHEN asist.estado = 'falta' THEN 1 ELSE 0 END), 0) AS total_faltas
         FROM alumnos a
         LEFT JOIN asistencias asist ON a.id_alumno = asist.id_alumno
@@ -490,7 +490,7 @@ async function verifyTokenAndCreateAttendance(input = {}) {
             };
         }
 
-        // Si ya es 'presente', 'retardo' o 'justificado', tratarlo como duplicado sin volver a registrar
+        // Si ya es 'presente' o 'retardo', tratarlo como duplicado sin volver a registrar
         return {
             found: true,
             alreadyRegistered: true,
