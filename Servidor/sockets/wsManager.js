@@ -46,8 +46,10 @@ function esChatDeMaestro(chatId) {
 function normalizeModuleName(raw) {
     const val = String(raw || '').toLowerCase().trim();
     if (['android', 'movil', 'mobile', 'app_android', 'telegram'].includes(val)) return 'android';
+    if (['qr_gen', 'generador_qr', 'qr_generador', 'desktop_qr_gen', 'desktop_gen'].includes(val)) return 'qr_gen';
+    if (['qr_dec', 'decodificador_qr', 'qr_decodificador', 'desktop_qr_dec', 'desktop_dec'].includes(val)) return 'qr_dec';
+    if (['ia', 'ai', 'llm', 'gemma', 'qwen', 'modelo_ia', 'desktop_ia'].includes(val)) return 'ia';
     if (['desktop', 'escritorio', 'pc', 'python', 'app_escritorio'].includes(val)) return 'desktop';
-    if (['ia', 'ai', 'llm', 'gemma', 'modelo_ia'].includes(val)) return 'ia';
     if (['arduino', 'esp32', 'esp32cam', 'camara', 'hardware'].includes(val)) return 'arduino';
     if (['web', 'react', 'frontend', 'dashboard', 'cliente_web'].includes(val)) return 'web';
     return 'desconocido';
@@ -85,7 +87,7 @@ function responderATelegram(wsAndroid, chatId, texto) {
  * Si no hay ningún cliente identificado con ese módulo todavía, lo envía a los
  * clientes marcados como 'desconocido' para facilitar pruebas iniciales.
  */
-function broadcastToModules(targetModules, payload, excludeWs = null) {
+function broadcastToModules(targetModules, payload, excludeWs = null, allowUnknownFallback = true) {
     if (!wss) return 0;
     const targets = Array.isArray(targetModules) ? targetModules : [targetModules];
     let sentCount = 0;
@@ -99,9 +101,8 @@ function broadcastToModules(targetModules, payload, excludeWs = null) {
         }
     }
 
-    // Fallback: si se buscaba p. ej. 'desktop' pero el compañero aún no mandó "identificar",
-    // enviamos a los clientes con módulo 'desconocido' para que no pierda el mensaje.
-    if (sentCount === 0 && !targets.includes('todos')) {
+    // Fallback opcional a clientes 'desconocido' solo cuando allowUnknownFallback es true
+    if (allowUnknownFallback && sentCount === 0 && !targets.includes('todos')) {
         for (const client of wss.clients) {
             if (client !== excludeWs && client.readyState === WebSocket.OPEN && client.modulo === 'desconocido') {
                 sendJson(client, payload);
@@ -114,10 +115,32 @@ function broadcastToModules(targetModules, payload, excludeWs = null) {
 }
 
 /**
+ * Envía un evento primero al módulo de escritorio dedicado (ej. 'qr_gen' o 'qr_dec').
+ * Si aún no hay ninguno conectado con ese nombre específico, hace fallback a 'desktop'
+ * para mantener compatibilidad mientras los módulos actualizan su identificación.
+ */
+function sendToDedicatedOrDesktop(dedicatedModule, payload, excludeWs = null) {
+    const sentDedicated = broadcastToModules([dedicatedModule], payload, excludeWs, false);
+    if (sentDedicated > 0) {
+        return sentDedicated;
+    }
+    return broadcastToModules(['desktop'], payload, excludeWs, true);
+}
+
+/**
  * Devuelve un resumen de cuántos clientes de cada módulo están conectados
  */
 function getConnectedModulesStatus() {
-    const counts = { android: 0, desktop: 0, ia: 0, arduino: 0, web: 0, desconocido: 0 };
+    const counts = {
+        android: 0,
+        qr_gen: 0,
+        qr_dec: 0,
+        ia: 0,
+        desktop: 0,
+        arduino: 0,
+        web: 0,
+        desconocido: 0
+    };
     if (wss) {
         for (const client of wss.clients) {
             if (client.readyState === WebSocket.OPEN) {
@@ -197,8 +220,8 @@ function startPhotoScanSession(imageBuffer, respondToArduinoCallback) {
 
     const base64Image = imageBuffer.toString('base64');
 
-    // 1. Enviar automáticamente la foto por WebSocket a la App de Escritorio para que la decodifique
-    broadcastToModules(['desktop'], {
+    // 1. Enviar automáticamente la foto por WebSocket al decodificador de QR ('qr_dec', o fallback a 'desktop')
+    sendToDedicatedOrDesktop('qr_dec', {
         tipo: 'decodificar_foto_qr',
         pendiente: true,
         timestamp: createdAt,
@@ -220,7 +243,7 @@ function startPhotoScanSession(imageBuffer, respondToArduinoCallback) {
  */
 function notifyStudentRegistered(alumno, notifyDesktopImmediately = true) {
     if (notifyDesktopImmediately) {
-        broadcastToModules(['desktop'], {
+        sendToDedicatedOrDesktop('qr_gen', {
             tipo: 'nuevo_alumno_qr',
             msg: 'Nuevo alumno registrado. Generar código QR y enviar al servidor.',
             alumno
@@ -457,7 +480,7 @@ async function handleIncomingWsMessage(ws, rawData, isBinary) {
                     estado_modulos: getConnectedModulesStatus()
                 });
 
-                if (ws.modulo === 'desktop' && currentScanSession && fs.existsSync(TEMP_PHOTO_PATH)) {
+                if ((ws.modulo === 'qr_dec' || ws.modulo === 'desktop') && currentScanSession && fs.existsSync(TEMP_PHOTO_PATH)) {
                     const buf = fs.readFileSync(TEMP_PHOTO_PATH);
                     sendJson(ws, {
                         tipo: 'decodificar_foto_qr',
@@ -794,8 +817,8 @@ async function handleIncomingWsMessage(ws, rawData, isBinary) {
                     );
                 }
 
-                // Reenviar la orden por WebSocket a la App de Escritorio para que genere el QR
-                broadcastToModules(['desktop'], {
+                // Reenviar la orden por WebSocket al generador de QR ('qr_gen', o fallback a 'desktop')
+                sendToDedicatedOrDesktop('qr_gen', {
                     tipo: 'nuevo_alumno_qr',
                     msg: 'Generar imagen QR con el número de control y enviarla al servidor.',
                     alumno
@@ -814,7 +837,7 @@ async function handleIncomingWsMessage(ws, rawData, isBinary) {
             // ----------------------------------------------------------------
             case 'qr_generado':
             case 'enviar_qr_generado': {
-                if (ws.modulo === 'desconocido') ws.modulo = 'desktop';
+                if (ws.modulo === 'desconocido') ws.modulo = 'qr_gen';
 
                 const numero_control = String(
                     datos.numero_control || datos.no_control || message.numero_control || ''
@@ -887,7 +910,7 @@ async function handleIncomingWsMessage(ws, rawData, isBinary) {
             }
 
             case 'obtener_pendientes_qr': {
-                if (ws.modulo === 'desconocido') ws.modulo = 'desktop';
+                if (ws.modulo === 'desconocido') ws.modulo = 'qr_gen';
                 const alumnos = await sigaService.getPendingQrStudents();
                 sendJson(ws, {
                     tipo: 'alumnos_pendientes_qr',
@@ -963,7 +986,7 @@ async function handleIncomingWsMessage(ws, rawData, isBinary) {
             }
 
             case 'solicitar_foto_qr': {
-                if (ws.modulo === 'desconocido') ws.modulo = 'desktop';
+                if (ws.modulo === 'desconocido') ws.modulo = 'qr_dec';
                 const hasPending = Boolean(currentScanSession && fs.existsSync(TEMP_PHOTO_PATH));
 
                 if (!hasPending) {
@@ -986,7 +1009,7 @@ async function handleIncomingWsMessage(ws, rawData, isBinary) {
 
             case 'verificar_qr':
             case 'enviar_token': {
-                if (ws.modulo === 'desconocido') ws.modulo = 'desktop';
+                if (ws.modulo === 'desconocido') ws.modulo = 'qr_dec';
 
                 const result = await sigaService.verifyTokenAndCreateAttendance({
                     token: datos.token || message.token || datos.qr || message.qr,
@@ -1063,8 +1086,8 @@ async function handleIncomingWsMessage(ws, rawData, isBinary) {
                     origen: ws.modulo
                 };
 
-                // Reenviar al módulo de IA (puede conectarse como "desktop" o como "ia")
-                const enviados = broadcastToModules(['ia', 'desktop'], payloadIA, ws);
+                // Reenviar EXCLUSIVAMENTE al módulo de IA ('ia'), sin permitir que 'desktop', 'qr_gen' o 'qr_dec' lo intercepten
+                const enviados = broadcastToModules(['ia'], payloadIA, ws, false);
 
                 if (enviados === 0) {
                     if (chatIdTelegram) {
@@ -1102,7 +1125,7 @@ async function handleIncomingWsMessage(ws, rawData, isBinary) {
             }
 
             case 'respuesta_ia': {
-                if (ws.modulo === 'desconocido') ws.modulo = 'desktop';
+                if (ws.modulo === 'desconocido') ws.modulo = 'ia';
 
                 const respuesta = String(
                     datos.respuesta || datos.texto || datos.mensaje || message.respuesta || ''

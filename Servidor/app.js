@@ -32,7 +32,7 @@ app.get('/', (req, res) => {
         websocket_url: `ws://${req.headers.host || `localhost:${PORT}`}`,
         modulos_conectados_ws: getConnectedModulesStatus(),
         eventos_websocket: {
-            identificacion: '{ "tipo": "identificar", "modulo": "android | desktop | arduino | web" }',
+            identificacion: '{ "tipo": "identificar", "modulo": "android | qr_gen | qr_dec | ia | arduino | web" }',
             flujo_registro_alumno: {
                 android_envia_registro: '{ "tipo": "registrar_alumno", "chat_id": "7155239838", "numero_control": "22070319", "nombre_completo": "Vazquez Esquivel Kevin Isai" }',
                 android_borra_alumno: '{ "tipo": "borrar_alumno", "chat_id": "7155239838", "numero_control": "22070319" }',

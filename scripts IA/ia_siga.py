@@ -51,9 +51,9 @@ class SIGAClienteIA:
                     self.ws_socket = ws
                     await ws.send(json.dumps({
                         "tipo": "identificar",
-                        "modulo": "desktop",
+                        "modulo": "ia",
                     }))
-                    print("[WS] Conectado e identificado como desktop.")
+                    print("[WS] Conectado e identificado como ia.")
 
                     async for raw in ws:
                         try:
