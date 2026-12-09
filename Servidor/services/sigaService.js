@@ -1,5 +1,8 @@
 const { pool } = require('../config/db');
 
+// Fecha (YYYY-MM-DD) del último cierre de periodo de asistencia ejecutado hoy en memoria
+let lastClosedDate = null;
+
 /**
  * Registra un alumno nuevo únicamente con numero_control y nombre_completo
  * en formato "Apellidos Nombre(s)" (el id_alumno se asigna automáticamente de 1 en 1).
@@ -204,8 +207,17 @@ async function getAttendanceSummaryByStudent() {
 /**
  * Marca con estado = 'falta' a todos los alumnos registrados que NO tengan
  * ningún registro en la tabla asistencias en la fecha actual (CURRENT_DATE).
+ * Devuelve el resumen con TODOS los alumnos que actualmente siguen con estado = 'falta' hoy.
  */
 async function markAbsencesForMissingStudentsToday() {
+    // Registrar la fecha actual del cierre en memoria (además de lo persistido en BD)
+    const [dateRows] = await pool.execute(
+        "SELECT DATE_FORMAT(CURRENT_DATE, '%Y-%m-%d') AS hoy"
+    );
+    if (dateRows[0] && dateRows[0].hoy) {
+        lastClosedDate = dateRows[0].hoy;
+    }
+
     // 1. Obtener todos los alumnos registrados
     const [alumnos] = await pool.execute(
         'SELECT id_alumno, numero_control, nombre_completo, chat_id_telegram FROM alumnos ORDER BY id_alumno ASC'
@@ -215,8 +227,11 @@ async function markAbsencesForMissingStudentsToday() {
         return {
             total_alumnos: 0,
             total_presentes: 0,
+            total_retardos: 0,
+            total_faltas: 0,
             total_faltas_nuevas: 0,
-            faltas_registradas: []
+            faltas_registradas: [],
+            faltas_nuevas: []
         };
     }
 
@@ -227,39 +242,32 @@ async function markAbsencesForMissingStudentsToday() {
 
     const idsConRegistroHoy = new Set(registrosHoy.map((r) => Number(r.id_alumno)));
     const totalPresentesHoy = registrosHoy.filter((r) => r.estado !== 'falta').length;
+    const totalRetardosHoy = registrosHoy.filter((r) => r.estado === 'retardo').length;
 
-    // 3. Filtrar los alumnos que no se registraron hoy
+    // 3. Filtrar los alumnos que aún no tienen ninguna fila registrada hoy
     const alumnosFaltantes = alumnos.filter((a) => !idsConRegistroHoy.has(Number(a.id_alumno)));
 
-    if (alumnosFaltantes.length === 0) {
-        return {
-            total_alumnos: alumnos.length,
-            total_presentes: totalPresentesHoy,
-            total_faltas_nuevas: 0,
-            faltas_registradas: []
-        };
-    }
-
-    // 4. Obtener el último id_asistencia para insertar consecutivamente de 1 en 1
-    const [maxRows] = await pool.execute(
-        'SELECT COALESCE(MAX(id_asistencia), 0) AS max_id FROM asistencias'
-    );
-    let currentNextId = Number(maxRows[0].max_id) || 0;
-
+    // 4. Insertar 'falta' únicamente para los alumnos que aún no tenían fila hoy
     const insertedIds = [];
-    for (const alumno of alumnosFaltantes) {
-        currentNextId += 1;
-        await pool.execute(
-            `INSERT INTO asistencias (id_asistencia, id_alumno, numero_control, fecha, hora, estado, dispositivo_origen, observaciones)
-             VALUES (?, ?, ?, CURRENT_DATE, CURRENT_TIME, 'falta', 'cierre_automatico', 'Falta por cierre de periodo de asistencia')`,
-            [currentNextId, alumno.id_alumno, alumno.numero_control]
+    if (alumnosFaltantes.length > 0) {
+        const [maxRows] = await pool.execute(
+            'SELECT COALESCE(MAX(id_asistencia), 0) AS max_id FROM asistencias'
         );
-        insertedIds.push(currentNextId);
+        let currentNextId = Number(maxRows[0].max_id) || 0;
+
+        for (const alumno of alumnosFaltantes) {
+            currentNextId += 1;
+            await pool.execute(
+                `INSERT INTO asistencias (id_asistencia, id_alumno, numero_control, fecha, hora, estado, dispositivo_origen, observaciones)
+                 VALUES (?, ?, ?, CURRENT_DATE, CURRENT_TIME, 'falta', 'cierre_automatico', 'Falta por cierre de periodo de asistencia')`,
+                [currentNextId, alumno.id_alumno, alumno.numero_control]
+            );
+            insertedIds.push(currentNextId);
+        }
     }
 
-    // 5. Recuperar las filas recién insertadas con el mismo formato que getAttendances
-    const placeholders = insertedIds.map(() => '?').join(',');
-    const [faltasRows] = await pool.execute(
+    // 5. Recuperar TODOS los alumnos que actualmente tienen estado = 'falta' en CURRENT_DATE
+    const [todasLasFaltasHoy] = await pool.execute(
         `SELECT
             a.id_asistencia,
             a.id_alumno,
@@ -273,16 +281,21 @@ async function markAbsencesForMissingStudentsToday() {
             a.observaciones
          FROM asistencias a
          INNER JOIN alumnos al ON a.id_alumno = al.id_alumno
-         WHERE a.id_asistencia IN (${placeholders})
-         ORDER BY a.id_asistencia ASC`,
-        insertedIds
+         WHERE a.fecha = CURRENT_DATE AND a.estado = 'falta'
+         ORDER BY al.nombre_completo ASC`
     );
+
+    const insertedIdSet = new Set(insertedIds);
+    const faltasNuevas = todasLasFaltasHoy.filter((f) => insertedIdSet.has(Number(f.id_asistencia)));
 
     return {
         total_alumnos: alumnos.length,
         total_presentes: totalPresentesHoy,
-        total_faltas_nuevas: faltasRows.length,
-        faltas_registradas: faltasRows
+        total_retardos: totalRetardosHoy,
+        total_faltas: todasLasFaltasHoy.length,
+        total_faltas_nuevas: faltasNuevas.length,
+        faltas_registradas: todasLasFaltasHoy,
+        faltas_nuevas: faltasNuevas
     };
 }
 
@@ -404,7 +417,7 @@ async function verifyTokenAndCreateAttendance(input = {}) {
         }
     }
 
-    // Verificar si el alumno YA tiene asistencia registrada el día de hoy
+    // Verificar si el alumno YA tiene algún registro en la fecha actual (CURRENT_DATE)
     const [existingToday] = await pool.execute(
         `SELECT
             a.id_asistencia,
@@ -423,6 +436,61 @@ async function verifyTokenAndCreateAttendance(input = {}) {
     );
 
     if (existingToday.length > 0) {
+        const registroExistente = existingToday[0];
+
+        // Si tenía 'falta' por un cierre previo hoy, actualizar esa misma fila a 'retardo'
+        if (registroExistente.estado === 'falta') {
+            const obsRetardo = observaciones || 'Retardo registrado tras reapertura';
+
+            await pool.execute(
+                `UPDATE asistencias
+                 SET estado = 'retardo',
+                     hora = CURRENT_TIME,
+                     fecha_hora = CURRENT_TIMESTAMP,
+                     dispositivo_origen = 'arduino_qr',
+                     observaciones = ?
+                 WHERE id_asistencia = ?`,
+                [obsRetardo, registroExistente.id_asistencia]
+            );
+
+            const [updatedRows] = await pool.execute(
+                `SELECT
+                    a.id_asistencia,
+                    a.id_alumno,
+                    a.numero_control,
+                    DATE_FORMAT(a.fecha, '%Y-%m-%d') AS fecha,
+                    a.hora,
+                    a.fecha_hora,
+                    a.estado,
+                    a.dispositivo_origen,
+                    a.observaciones
+                 FROM asistencias a
+                 WHERE a.id_asistencia = ?`,
+                [registroExistente.id_asistencia]
+            );
+
+            return {
+                found: true,
+                updatedFromAbsence: true,
+                statusCode: 200,
+                payload: {
+                    tipo: 'resultado_asistencia',
+                    success: true,
+                    ya_registrada: false,
+                    led: 'VERDE',
+                    msg: 'Retardo registrado exitosamente tras reapertura.',
+                    alumno: {
+                        id_alumno: alumno.id_alumno,
+                        numero_control: alumno.numero_control,
+                        nombre_completo: alumno.nombre_completo,
+                        chat_id_telegram: alumno.chat_id_telegram
+                    },
+                    asistencia: updatedRows[0]
+                }
+            };
+        }
+
+        // Si ya es 'presente', 'retardo' o 'justificado', tratarlo como duplicado sin volver a registrar
         return {
             found: true,
             alreadyRegistered: true,
@@ -439,10 +507,30 @@ async function verifyTokenAndCreateAttendance(input = {}) {
                     nombre_completo: alumno.nombre_completo,
                     chat_id_telegram: alumno.chat_id_telegram
                 },
-                asistencia: existingToday[0]
+                asistencia: registroExistente
             }
         };
     }
+
+    // Verificar si ya hubo un primer cierre de asistencia hoy (por memoria o por registros en BD)
+    const [cierreCheck] = await pool.execute(
+        `SELECT
+            DATE_FORMAT(CURRENT_DATE, '%Y-%m-%d') AS hoy,
+            EXISTS(
+                SELECT 1 FROM asistencias
+                WHERE fecha = CURRENT_DATE
+                  AND (estado IN ('falta', 'retardo') OR dispositivo_origen = 'cierre_automatico')
+            ) AS hubo_cierre_bd`
+    );
+    const yaHuboCierreHoy =
+        Boolean(cierreCheck[0] && Number(cierreCheck[0].hubo_cierre_bd) === 1) ||
+        (lastClosedDate !== null && cierreCheck[0] && lastClosedDate === cierreCheck[0].hoy);
+
+    const estadoFinal = yaHuboCierreHoy && estado === 'presente' ? 'retardo' : estado;
+    const observacionesFinal =
+        yaHuboCierreHoy && estadoFinal === 'retardo'
+            ? observaciones || 'Retardo registrado tras reapertura'
+            : observaciones;
 
     // Calcular el siguiente id_asistencia consecutivo (1, 2, 3...)
     const [maxAsist] = await pool.execute(
@@ -453,7 +541,7 @@ async function verifyTokenAndCreateAttendance(input = {}) {
     await pool.execute(
         `INSERT INTO asistencias (id_asistencia, id_alumno, numero_control, fecha, hora, estado, dispositivo_origen, observaciones)
          VALUES (?, ?, ?, CURRENT_DATE, CURRENT_TIME, ?, 'arduino_qr', ?)`,
-        [nextAsistenciaId, alumno.id_alumno, alumno.numero_control, estado, observaciones]
+        [nextAsistenciaId, alumno.id_alumno, alumno.numero_control, estadoFinal, observacionesFinal]
     );
 
     const [asistenciaRows] = await pool.execute(
@@ -480,8 +568,12 @@ async function verifyTokenAndCreateAttendance(input = {}) {
         payload: {
             tipo: 'resultado_asistencia',
             success: true,
+            ya_registrada: false,
             led: 'VERDE',
-            msg: 'Asistencia registrada exitosamente.',
+            msg:
+                estadoFinal === 'retardo'
+                    ? 'Retardo registrado exitosamente tras reapertura.'
+                    : 'Asistencia registrada exitosamente.',
             alumno: {
                 id_alumno: alumno.id_alumno,
                 numero_control: alumno.numero_control,

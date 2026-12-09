@@ -253,14 +253,19 @@ async function executeAttendancePeriodClose(wsAndroid = null, chatId = null) {
     const listaFaltantes =
         resultado.faltas_registradas.length > 0
             ? resultado.faltas_registradas
-                  .map((f) => `• ${f.nombre_completo} (${f.numero_control})`)
-                  .join('\n')
-            : 'Ninguno (todos tienen registro hoy).';
+                .map((f) => `• ${f.nombre_completo} (${f.numero_control})`)
+                .join('\n')
+            : 'Ninguno (todos tienen asistencia hoy).';
+
+    const lineaAsistencias =
+        resultado.total_retardos > 0
+            ? `✅ Presentes hoy: ${resultado.total_presentes} (${resultado.total_retardos} con retardo)\n`
+            : `✅ Presentes hoy: ${resultado.total_presentes}\n`;
 
     const mensajeResumen =
         `🔒 Periodo de asistencia finalizado.\n` +
-        `✅ Presentes hoy: ${resultado.total_presentes}\n` +
-        `❌ Faltas registradas: ${resultado.total_faltas_nuevas}\n\n` +
+        lineaAsistencias +
+        `❌ Faltas registradas: ${resultado.total_faltas}\n\n` +
         `Alumnos con falta:\n${listaFaltantes}`;
 
     // 1. Notificar a Android (para Telegram y control por Bluetooth con Arduino)
@@ -280,8 +285,9 @@ async function executeAttendancePeriodClose(wsAndroid = null, chatId = null) {
 
     responderATelegram(wsAndroid, targetChatId, mensajeResumen);
 
-    // 2. Enviar cada falta registrada al Cliente Web (React) para que aparezca en vivo en la tabla
-    for (const falta of resultado.faltas_registradas) {
+    // 2. Enviar al Cliente Web (React) únicamente las faltas recién insertadas para evitar duplicados
+    const faltasParaNotificarWeb = resultado.faltas_nuevas || [];
+    for (const falta of faltasParaNotificarWeb) {
         broadcastToModules(['web'], {
             tipo: 'nueva_asistencia',
             success: true,
@@ -301,7 +307,7 @@ async function executeAttendancePeriodClose(wsAndroid = null, chatId = null) {
     });
 
     console.log(
-        `[Asistencia] Periodo cerrado. Presentes: ${resultado.total_presentes}, Faltas nuevas: ${resultado.total_faltas_nuevas}`
+        `[Asistencia] Periodo cerrado. Presentes: ${resultado.total_presentes} (retardos: ${resultado.total_retardos}), Faltas totales hoy: ${resultado.total_faltas} (nuevas: ${resultado.total_faltas_nuevas})`
     );
 
     return resultado;
@@ -598,8 +604,7 @@ async function handleIncomingWsMessage(ws, rawData, isBinary) {
                 const lista = rows
                     .map(
                         (a) =>
-                            `• ${a.numero_control} - ${a.nombre_completo} (${
-                                a.chat_id_telegram ? '🟢 Vinculado' : '🟡 Pendiente'
+                            `• ${a.numero_control} - ${a.nombre_completo} (${a.chat_id_telegram ? '🟢 Vinculado' : '🟡 Pendiente'
                             })`
                     )
                     .join('\n');
@@ -655,11 +660,11 @@ async function handleIncomingWsMessage(ws, rawData, isBinary) {
                 const minutos = Number(datos.minutos ?? message.minutos ?? 0);
                 const segundos = Number(
                     datos.segundos ??
-                        message.segundos ??
-                        datos.tiempo_segundos ??
-                        datos.duracion ??
-                        datos.tiempo ??
-                        0
+                    message.segundos ??
+                    datos.tiempo_segundos ??
+                    datos.duracion ??
+                    datos.tiempo ??
+                    0
                 );
                 const milisegundos = Number(datos.milisegundos ?? datos.ms ?? 0);
 
@@ -743,7 +748,16 @@ async function handleIncomingWsMessage(ws, rawData, isBinary) {
                 }
 
                 const lista = asistencias
-                    .map((a, i) => `${i + 1}. ${a.fecha_hora} (${a.estado === 'falta' ? '❌ Falta' : '✅ ' + a.estado})`)
+                    .map(
+                        (a, i) =>
+                            `${i + 1}. ${a.fecha_hora} (${
+                                a.estado === 'falta'
+                                    ? '❌ Falta'
+                                    : a.estado === 'retardo'
+                                      ? '⏰ Retardo'
+                                      : '✅ ' + a.estado
+                            })`
+                    )
                     .join('\n');
                 responderATelegram(
                     ws,
@@ -1007,11 +1021,11 @@ async function handleIncomingWsMessage(ws, rawData, isBinary) {
 
                 const prompt = String(
                     datos.prompt ||
-                        datos.pregunta ||
-                        datos.mensaje ||
-                        datos.consulta ||
-                        message.prompt ||
-                        ''
+                    datos.pregunta ||
+                    datos.mensaje ||
+                    datos.consulta ||
+                    message.prompt ||
+                    ''
                 ).trim();
                 const chatIdTelegram = String(
                     datos.chat_id_telegram || datos.chat_id || chatId || ''
@@ -1071,7 +1085,7 @@ async function handleIncomingWsMessage(ws, rawData, isBinary) {
                     responderATelegram(
                         ws,
                         chatIdTelegram,
-                        '🤖 Consultando con la IA local (Gemma), espera unos segundos...'
+                        '🤖 Consultando con la IA local (Qwen), espera unos segundos...'
                     );
                 }
 
