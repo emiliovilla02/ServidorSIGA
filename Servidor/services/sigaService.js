@@ -499,7 +499,7 @@ async function verifyTokenAndCreateAttendance(input = {}) {
                 tipo: 'resultado_asistencia',
                 success: true,
                 ya_registrada: true,
-                led: 'VERDE',
+                led: 'AMARILLO',
                 msg: 'El alumno ya cuenta con asistencia registrada el día de hoy.',
                 alumno: {
                     id_alumno: alumno.id_alumno,
